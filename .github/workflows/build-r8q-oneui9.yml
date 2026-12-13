@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
 
@@ -58,13 +58,15 @@ jobs:
           sudo apt-get update
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq \
             attr bc binutils-aarch64-linux-gnu ccache clang ffmpeg fuse3 \
-            libbrotli-dev libbz2-dev libgtest-dev libprotobuf-dev \
+            libbrotli-dev libbz2-dev libfuse3-dev libgtest-dev libprotobuf-dev \
             libunwind-dev libpcre2-dev libzstd-dev \
-            linux-modules-extra-$(uname -r) lld protobuf-compiler webp xxd
-          sudo modprobe erofs f2fs || true
+            lld lz4 protobuf-compiler webp xxd
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe erofs || true
+          sudo modprobe f2fs || true
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
