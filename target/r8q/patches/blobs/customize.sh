@@ -26,8 +26,15 @@ DELETE_FROM_WORK_DIR "system" "system/lib64/vendor.samsung.hardware.security.hdc
 DELETE_FROM_WORK_DIR "system" "system/lib64/wfd_log.so"
 LOG_STEP_OUT
 
-ADD_TO_WORK_DIR "r9qxxx" "system" "system/lib/libhwui.so" 0 0 644 "u:object_r:system_lib_file:s0"
-ADD_TO_WORK_DIR "r9qxxx" "system" "system/lib64/libhwui.so" 0 0 644 "u:object_r:system_lib_file:s0"
+# NOTE: r9qxxx prebuilt libhwui.so is from Android 16 (SDK 36).
+# Injecting an SDK 36 libhwui.so into Android 17 (SDK 37 / One UI 9) will crash zygote
+# on symbol/ABI mismatches. Keep native One UI 9 libhwui.so on SDK >= 37 unless tested.
+if [ "${SOURCE_PLATFORM_SDK_VERSION:-36}" -le "36" ]; then
+    ADD_TO_WORK_DIR "r9qxxx" "system" "system/lib/libhwui.so" 0 0 644 "u:object_r:system_lib_file:s0"
+    ADD_TO_WORK_DIR "r9qxxx" "system" "system/lib64/libhwui.so" 0 0 644 "u:object_r:system_lib_file:s0"
+else
+    LOGW "Skipping Android 16 r9qxxx libhwui.so on SDK $SOURCE_PLATFORM_SDK_VERSION (using source One UI 9 libhwui.so)"
+fi
 
 LOG_STEP_IN "- Adding HIDL face biometrics libs"
 ADD_TO_WORK_DIR "r9qxxx" "system" "system/lib/android.hardware.biometrics.face@1.0.so" 0 0 644 "u:object_r:system_lib_file:s0"

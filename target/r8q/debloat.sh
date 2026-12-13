@@ -20,6 +20,7 @@ system/bin/mafpc_write
 # GameDriver
 SYSTEM_DEBLOAT+="
 system/priv-app/GameDriver-SM8450
+system/priv-app/GameDriver-SM8550
 "
 
 # system_ext clean-up
