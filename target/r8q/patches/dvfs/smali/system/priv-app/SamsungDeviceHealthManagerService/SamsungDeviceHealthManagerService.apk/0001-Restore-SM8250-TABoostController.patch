@@ -5,6 +5,20 @@ Subject: [PATCH] Restore SM8250 TABoostController
 
 Rebased for One UI 9.0 (Android 17 / SDK 37).
 ---
+diff --git a/smali/k5/p.smali b/smali/k5/p.smali
+--- a/smali/k5/p.smali
++++ b/smali/k5/p.smali
+@@ -428,10 +428,6 @@
+     goto :goto_2
+ 
+     :cond_a
+-    sget-boolean p0, Ln5/i0;->q:Z
+-
+-    if-nez p0, :cond_c
+-
+     sget-boolean p0, Ln5/i0;->y:Z
+ 
+     if-nez p0, :cond_c
 diff --git a/smali/n5/i0.smali b/smali/n5/i0.smali
 --- a/smali/n5/i0.smali
 +++ b/smali/n5/i0.smali
