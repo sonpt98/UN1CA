@@ -190,37 +190,113 @@ check_hex "legacy vold (sdFAT time_offset)" \
 
 # Dump targeted disassembly for the 3 binaries needing rebase (small text outputs!)
 if command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
-    # 3a. audioserver: search for 0x3f80 (1.0f = 0x3f800000, movk/movz w?, #0x3f80, lsl #16 -> a752)
+    # 3a. audioserver: search for 0x3f800000 (1.0f) and VoIP / AudioFlinger functions
     if [ -f "$SRC_FW_DIR/system/system/bin/audioserver" ]; then
         {
-            echo "=== audioserver symbols matching voip/volume/stream ==="
-            aarch64-linux-gnu-nm -D -C "$SRC_FW_DIR/system/system/bin/audioserver" 2>/dev/null | grep -iE "voip|volume|audioflinger" | head -n 60 || true
-            echo "=== audioserver instructions with 0x3f80 (a752) ==="
+            echo "=== audioserver strings matching voip/volume/sec/audio ==="
+            strings -t x "$SRC_FW_DIR/system/system/bin/audioserver" | grep -iE "voip|voice_vol|max_vol|aosp|setVoice|PlaybackThread" | head -n 80 || true
+            echo "=== audioserver dynamic symbols matching voip/volume/audioflinger/AudioSystem ==="
+            aarch64-linux-gnu-nm -D -C "$SRC_FW_DIR/system/system/bin/audioserver" 2>/dev/null | grep -iE "voip|volume|audioflinger|Playback" | head -n 80 || true
+            echo "=== audioserver instructions loading #0x3f80 (1.0f) or mov w8, #0x3f800000 ==="
             aarch64-linux-gnu-objdump -d "$SRC_FW_DIR/system/system/bin/audioserver" 2>/dev/null \
-                | grep -B 4 -A 8 -E "f0a752|3f80" | head -n 200 || true
+                | grep -B 12 -A 20 -E "3f80|a752|f0a752" | head -n 300 || true
         } > "$DISASM_DIR/audioserver.txt"
     fi
 
-    # 3b. surfaceflinger: find ro.product.first_api_level / #0x22 (34) compare (cmp w?, #0x22 -> 9f8a0071 / 1f8a0071 etc.)
+    # 3b. surfaceflinger: find exact xrefs to "ro.product.first_api_level" and "IQtiComposer"
     if [ -f "$SRC_FW_DIR/system/system/bin/surfaceflinger" ]; then
-        {
-            echo "=== surfaceflinger strings ==="
-            strings -t x "$SRC_FW_DIR/system/system/bin/surfaceflinger" | grep -iE "first_api_level|IQtiComposer|qti.*composer" || true
-            echo "=== surfaceflinger cmp #0x22 (34) instructions ==="
-            aarch64-linux-gnu-objdump -d "$SRC_FW_DIR/system/system/bin/surfaceflinger" 2>/dev/null \
-                | grep -B 6 -A 10 -E "cmp\s+w[0-9]+,\s+#0x22" | head -n 250 || true
-        } > "$DISASM_DIR/surfaceflinger.txt"
+        python3 - "$SRC_FW_DIR/system/system/bin/surfaceflinger" "$DISASM_DIR/surfaceflinger.txt" <<'PYEOF' || true
+import re, subprocess, sys
+bin_path, out_path = sys.argv[1], sys.argv[2]
+strings_out = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
+targets = []
+out = ["=== surfaceflinger target strings ===\n"]
+for line in strings_out.splitlines():
+    if any(k in line.lower() for k in ["first_api_level", "iqticomposer", "qti.composer"]):
+        out.append(line + "\n")
+        m = re.match(r"\s*([0-9a-fA-F]+)\s+(.*)", line)
+        if m:
+            targets.append((int(m.group(1), 16), m.group(2)))
+# Check ELF load bias (vaddr - file offset for rodata)
+ph = subprocess.check_output(["readelf", "-lW", bin_path], text=True, errors="ignore")
+out.append("\n=== ELF LOAD segments ===\n" + ph + "\n")
+dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-d", bin_path], text=True, errors="ignore").splitlines()
+for addr, text in targets[:8]:
+    page = addr & ~0xfff
+    off = addr & 0xfff
+    out.append(f"\n=== XREFS to 0x{addr:x} (page 0x{page:x}, off 0x{off:x}) {text!r} ===\n")
+    page_pat = f" {page:x} "
+    off_pat = f"#0x{off:x}"
+    hits = 0
+    for i, l in enumerate(dis):
+        if "adrp" in l and page_pat in l:
+            window = "\n".join(dis[i:min(len(dis), i+8)])
+            if off_pat in window:
+                hits += 1
+                out.append(f"--- hit {hits} at line {i+1} ---\n")
+                out.append("\n".join(dis[max(0, i-10):min(len(dis), i+55)]) + "\n")
+                if hits >= 6:
+                    break
+with open(out_path, "w") as f:
+    f.writelines(out)
+PYEOF
     fi
 
-    # 3c. libstagefright.so (64-bit): find ACodec / HDR10 / OMXNodeInstance symbols & nearby code
+    # 3c. libstagefright.so (64-bit & 32-bit): disassemble ACodec::configureCodec & setupVideoEncoder around HDR10 / recording-mode
     if [ -f "$SRC_FW_DIR/system/system/lib64/libstagefright.so" ]; then
+        python3 - "$SRC_FW_DIR/system/system/lib64/libstagefright.so" "$DISASM_DIR/libstagefright_64.txt" <<'PYEOF' || true
+import re, subprocess, sys
+bin_path, out_path = sys.argv[1], sys.argv[2]
+out = ["=== libstagefright 64-bit ACodec symbols ===\n"]
+nm = subprocess.check_output(["aarch64-linux-gnu-nm", "-D", bin_path], text=True, errors="ignore")
+syms = []
+for l in nm.splitlines():
+    if "ACodec" in l and any(k in l for k in ["configureCodec", "setupVideoEncoder", "setupVideoDecoder"]):
+        out.append(l + "\n")
+        parts = l.split()
+        if len(parts) >= 3:
+            syms.append(parts[2])
+out.append("\n=== strings matching HDR10 / recording-mode / hevc / 7f420888 ===\n")
+st = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
+for l in st.splitlines():
+    if any(k in l.lower() for k in ["hdr10", "recording-mode", "recording_mode", "hevc", "0x7f420888"]):
+        out.append(l + "\n")
+for sym in syms[:3]:
+    out.append(f"\n=== objdump --disassemble={sym} (filtered around HDR10/cbz/0x330/bl) ===\n")
+    d = subprocess.check_output(["aarch64-linux-gnu-objdump", "-d", f"--disassemble={sym}", bin_path], text=True, errors="ignore").splitlines()
+    out.append(f"Total instructions in {sym}: {len(d)}\n")
+    # Look for #0x330 or #0x328 or #0x338 ldr after cbz w0, or recording-mode string xrefs
+    for i, l in enumerate(d):
+        if ("cbz\tw0," in l or "cbnz\tw0," in l) and i > 0 and "bl\t" in d[i-1]:
+            win = "\n".join(d[max(0, i-4):min(len(d), i+16)])
+            if any(k in win for k in ["#0x3", "ldr\tx2", "0x7f", "hdr", "hevc", "video"]):
+                out.append(f"--- candidate at line {i+1} ---\n" + win + "\n")
+with open(out_path, "w") as f:
+    f.writelines(out[:1200])
+PYEOF
+    fi
+    if [ -f "$SRC_FW_DIR/system/system/lib/libstagefright.so" ]; then
         {
-            echo "=== libstagefright 64-bit relevant dynamic symbols ==="
-            aarch64-linux-gnu-nm -D -C "$SRC_FW_DIR/system/system/lib64/libstagefright.so" 2>/dev/null \
-                | grep -iE "ACodec::setupVideoEncoder|configureCodec|HDR10|OMXNodeInstance" | head -n 80 || true
-            echo "=== libstagefright 64-bit strings matching HDR10 / RECORDING_MODE / HEVC ==="
-            strings -t x "$SRC_FW_DIR/system/system/lib64/libstagefright.so" | grep -iE "HDR10|RECORDING_MODE|7f420888|COLOR_Format" | head -n 80 || true
-        } > "$DISASM_DIR/libstagefright_64.txt"
+            echo "=== libstagefright 32-bit ACodec symbols ==="
+            (arm-linux-gnueabi-nm -D "$SRC_FW_DIR/system/system/lib/libstagefright.so" 2>/dev/null \
+                || nm -D "$SRC_FW_DIR/system/system/lib/libstagefright.so" 2>/dev/null || true) \
+                | grep -E "ACodec.*(configureCodec|setupVideoEncoder)" | head -n 20 || true
+            echo "=== libstagefright 32-bit 0028 ??d1 ??4c 0620 pattern scan ==="
+            python3 - "$SRC_FW_DIR/system/system/lib/libstagefright.so" <<'PYEOF' || true
+import re, sys
+data = open(sys.argv[1], "rb").read()
+# Match Thumb-2: cmp r0, #0 (00 28); bne.n (?? d1); ldr r4, [pc, #?] (?? 4c); movs r0, #6 (06 20)
+for m in re.finditer(b"\x00\x28.\xd1.\x4c\x06\x20", data):
+    off = m.start()
+    ctx = data[max(0, off-8):min(len(data), off+16)].hex()
+    print(f"32-bit exact Thumb-2 candidate at file offset 0x{off:x}: {ctx}")
+# Broader: cmp r0, #0 (00 28); bne.n (?? d1) followed within 6 bytes by movs r0, #6 (06 20)
+for m in re.finditer(b"\x00\x28.\xd1.{0,6}\x06\x20", data, re.DOTALL):
+    off = m.start()
+    ctx = data[max(0, off-8):min(len(data), off+16)].hex()
+    print(f"32-bit broad Thumb-2 candidate at file offset 0x{off:x}: {ctx}")
+PYEOF
+        } > "$DISASM_DIR/libstagefright_32.txt"
     fi
 fi
 log_sum ""
@@ -253,6 +329,9 @@ eval "${ORIG_SMALI_PATCH/SMALI_PATCH/_REAL_SMALI_PATCH}"
 
 ORIG_HEX_PATCH="$(declare -f HEX_PATCH)"
 eval "${ORIG_HEX_PATCH/HEX_PATCH/_REAL_HEX_PATCH}"
+
+ORIG_ADD_TO_WORK_DIR="$(declare -f ADD_TO_WORK_DIR)"
+eval "${ORIG_ADD_TO_WORK_DIR/ADD_TO_WORK_DIR/_REAL_ADD_TO_WORK_DIR}"
 
 save_failing_smali_from_patch() {
     local part="$1"
@@ -325,6 +404,56 @@ SMALI_PATCH() {
 HEX_PATCH() {
     if ! _REAL_HEX_PATCH "$@"; then
         echo "[AUDIT_FAIL][HEX_PATCH] $CURRENT_MOD_LABEL :: ${1//$WORK_DIR/} $2" >> "$FAILURES"
+        # If libbluetooth_jni.so failed inside temporary APEX unpack, capture its VaultKeeper disassembly right now!
+        if [[ "$1" == *"libbluetooth_jni.so" ]] && [ -f "$1" ] && command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
+            python3 - "$1" "$DISASM_DIR/libbluetooth_jni.txt" <<'PYEOF' || true
+import re, subprocess, sys
+bin_path, out_path = sys.argv[1], sys.argv[2]
+out = ["=== libbluetooth_jni.so VaultKeeper strings ===\n"]
+st = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
+targets = []
+for l in st.splitlines():
+    if any(k in l.lower() for k in ["vaultkeeper", "vk_key", "bt_vk", "is_vk", "security.vault"]):
+        out.append(l + "\n")
+        m = re.match(r"\s*([0-9a-fA-F]+)\s+(.*)", l)
+        if m:
+            targets.append((int(m.group(1), 16), m.group(2)))
+out.append("\n=== libbluetooth_jni.so dynamic symbols matching vault/vk/key ===\n")
+nm = subprocess.check_output(["aarch64-linux-gnu-nm", "-D", "-C", bin_path], text=True, errors="ignore")
+for l in nm.splitlines():
+    if any(k in l.lower() for k in ["vault", "vk_", "keystore", "security"]):
+        out.append(l + "\n")
+dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-d", bin_path], text=True, errors="ignore").splitlines()
+out.append("\n=== tbnz w8, #0 preceded by ldrb w8 ===\n")
+hits = 0
+for i in range(1, len(dis)):
+    if "tbnz\tw8, #0," in dis[i] and "ldrb\tw8," in dis[i-1]:
+        hits += 1
+        out.append(f"--- ldrb+tbnz hit {hits} at line {i+1} ---\n")
+        out.append("\n".join(dis[max(0, i-15):min(len(dis), i+30)]) + "\n")
+        if hits >= 15:
+            break
+for addr, text in targets[:6]:
+    page = addr & ~0xfff
+    off = addr & 0xfff
+    out.append(f"\n=== XREFS to 0x{addr:x} {text!r} ===\n")
+    for i, l in enumerate(dis):
+        if "adrp" in l and f" {page:x} " in l:
+            if f"#0x{off:x}" in "\n".join(dis[i:min(len(dis), i+8)]):
+                out.append("\n".join(dis[max(0, i-25):min(len(dis), i+35)]) + "\n")
+                break
+with open(out_path, "w") as f:
+    f.writelines(out[:1500])
+PYEOF
+        fi
+        CURRENT_MOD_FAILS=$((CURRENT_MOD_FAILS + 1))
+    fi
+    return 0
+}
+
+ADD_TO_WORK_DIR() {
+    if ! _REAL_ADD_TO_WORK_DIR "$@"; then
+        echo "[AUDIT_FAIL][ADD_TO_WORK_DIR] $CURRENT_MOD_LABEL :: $1 $2 $3" >> "$FAILURES"
         CURRENT_MOD_FAILS=$((CURRENT_MOD_FAILS + 1))
     fi
     return 0
@@ -439,10 +568,184 @@ fi
 
 if [ -d "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk" ]; then
     echo "=== SamsungDeviceHealthManagerService SM8xxx / TABoostController hits ===" >> "$SPF_DUMP"
-    grep -rnE "SM8350|SM8450|SM8550|TABoostController" \
+    grep -rnE "SM8350|SM8450|SM8550|TABoostController|siop_dm1q|dvfs_policy_default|PerformanceFeature|PerformanceProperties" \
         "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk/" \
-        | head -n 100 >> "$SPF_DUMP" || true
+        | head -n 150 >> "$SPF_DUMP" || true
 fi
+
+# ------------------------------------------------------------------------------
+# 6b. Post-Patch Verification: SELinux secilc 30.0, ABI Linker Check, Extra Smali, FUS Check
+# ------------------------------------------------------------------------------
+log_sum ""
+log_sum "[6b/7] Post-Patch SELinux secilc, ABI Check, Extra Smali & FUS Probe"
+
+# (A) Post-patch SELinux compilation check on real $WORK_DIR CILs
+if command -v secilc >/dev/null 2>&1; then
+    POST_CIL_TMP="$(mktemp -d)"
+    # Strip Android 17 (nlmsg ...) xperm ONLY from temp copy so Ubuntu 24.04 secilc 3.5 can compile policyvers 30
+    grep -v "(nlmsg " "$WORK_DIR/system/system/etc/selinux/plat_sepolicy.cil" > "$POST_CIL_TMP/plat_sepolicy.cil" 2>/dev/null || true
+    POST_INPUTS=()
+    for f in \
+        "$POST_CIL_TMP/plat_sepolicy.cil" \
+        "$WORK_DIR/system/system/etc/selinux/mapping/30.0.cil" \
+        "$WORK_DIR/system/system/etc/selinux/mapping/30.0.compat.cil" \
+        "$WORK_DIR/system_ext/etc/selinux/system_ext_sepolicy.cil" \
+        "$WORK_DIR/system_ext/etc/selinux/mapping/30.0.cil" \
+        "$WORK_DIR/system_ext/etc/selinux/mapping/30.0.compat.cil" \
+        "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" \
+        "$WORK_DIR/product/etc/selinux/mapping/30.0.cil" \
+        "$WORK_DIR/product/etc/selinux/mapping/30.0.compat.cil" \
+        "$WORK_DIR/vendor/etc/selinux/plat_pub_versioned.cil" \
+        "$WORK_DIR/vendor/etc/selinux/vendor_sepolicy.cil" \
+        "$WORK_DIR/odm/etc/selinux/odm_sepolicy.cil"; do
+        [ -s "$f" ] && POST_INPUTS+=("$f")
+    done
+    if secilc -m -M true -G -N -c 30 "${POST_INPUTS[@]}" -o "$POST_CIL_TMP/policy" -f /dev/null \
+        > "$SELINUX_DIR/secilc_post_patch.log" 2>&1; then
+        log_sum "  [PASS] Post-patch SELinux secilc -c 30 compiled cleanly (0 errors)!"
+    else
+        log_sum "  [FAIL] Post-patch SELinux secilc -c 30 failed (see selinux_test/secilc_post_patch.log):"
+        head -n 30 "$SELINUX_DIR/secilc_post_patch.log" | sed 's/^/    /' | tee -a "$SUMMARY"
+        echo "[AUDIT_FAIL][SELINUX_SECILC] post-patch secilc -c 30 failed" >> "$FAILURES"
+    fi
+    rm -rf "$POST_CIL_TMP"
+fi
+
+# (B) Dynamic linker ABI check (DT_NEEDED) + BiometricSetting.apk check
+python3 - "$WORK_DIR" "$BUNDLE_DIR/abi_check.txt" <<'PYEOF' || true
+import os, re, subprocess, sys, zipfile
+work_dir, out_path = sys.argv[1], sys.argv[2]
+lib_dirs_64 = [
+    "system/system/lib64", "system/system/lib64/bootstrap", "system/system/lib64/vndk-30",
+    "system_ext/lib64", "product/lib64", "vendor/lib64", "vendor/lib64/hw", "odm/lib64",
+]
+avail64 = set()
+for d in lib_dirs_64:
+    p = os.path.join(work_dir, d)
+    if os.path.isdir(p):
+        for fn in os.listdir(p):
+            if fn.endswith(".so"):
+                avail64.add(fn)
+# Also count runtime APEX libs (art, conscrypt, i18n, statsd, neuralnetworks, etc.) as known runtime libs
+apex_known = {
+    "libc.so", "libm.so", "libdl.so", "libdl_android.so", "liblog.so", "libz.so",
+    "libart.so", "libartbase.so", "libnativehelper.so", "libnativebridge.so", "libnativeloader.so",
+    "libicuuc.so", "libicui18n.so", "libandroidicu.so", "libcrypto.so", "libssl.so",
+    "libstatspull.so", "libstatssocket.so", "libneuralnetworks.so", "libvndksupport.so",
+    "libPlatformProperties.so", "libclang_rt.ubsan_minimal-aarch64-android.so",
+}
+avail64 |= apex_known
+
+out = ["=== Core System Binary DT_NEEDED ABI Check (64-bit) ===\n"]
+check_bins = [
+    "system/system/bin/surfaceflinger",
+    "system/system/bin/app_process64",
+    "system/system/bin/audioserver",
+    "system/system/bin/cameraserver",
+    "system/system/bin/mediaserver",
+    "system/system/bin/vold",
+    "system/system/bin/hwservicemanager",
+    "system/system/bin/servicemanager",
+    "system/system/lib64/libandroid_runtime.so",
+    "system/system/lib64/libgui.so",
+    "system/system/lib64/libui.so",
+    "system/system/lib64/libhwui.so",
+    "system/system/lib64/libstagefright.so",
+]
+missing_total = 0
+for rel in check_bins:
+    p = os.path.join(work_dir, rel)
+    if not os.path.isfile(p):
+        out.append(f"[MISSING BIN] {rel}\n")
+        continue
+    try:
+        rd = subprocess.check_output(["readelf", "-dW", p], text=True, errors="ignore")
+    except Exception as e:
+        out.append(f"[ERR] {rel}: {e}\n")
+        continue
+    needed = re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", rd)
+    miss = [lib for lib in needed if lib not in avail64]
+    if miss:
+        missing_total += len(miss)
+        out.append(f"[MISSING DEPS] {rel}: {miss}\n")
+    else:
+        out.append(f"[OK] {rel} ({len(needed)} deps)\n")
+
+out.append("\n=== BiometricSetting.apk Inspection ===\n")
+bio_apk = os.path.join(work_dir, "system/system/priv-app/BiometricSetting/BiometricSetting.apk")
+if os.path.isfile(bio_apk):
+    with zipfile.ZipFile(bio_apk) as z:
+        so_files = [n for n in z.namelist() if n.endswith(".so")]
+        out.append(f"Size: {os.path.getsize(bio_apk)} bytes, native .so files: {so_files}\n")
+else:
+    out.append("BiometricSetting.apk not found\n")
+
+with open(out_path, "w") as f:
+    f.writelines(out)
+print(f"ABI check missing_total={missing_total}")
+PYEOF
+grep -E "^\[MISSING" "$BUNDLE_DIR/abi_check.txt" 2>/dev/null | head -n 20 | sed 's/^/  /' | tee -a "$SUMMARY" || true
+
+# (C) Capture extra smali for the remaining items (miscs, face_v3, SDHMS/dvfs, MotionPhoto)
+EXTRA_SMALI="$BUNDLE_DIR/extra_smali"
+mkdir -p "$EXTRA_SMALI/miscs" "$EXTRA_SMALI/face_v3" "$EXTRA_SMALI/SDHMS" "$EXTRA_SMALI/MotionPhoto"
+
+if [ -d "$APKTOOL_DIR/system/framework/services.jar" ]; then
+    # miscs: RescueParty & vendor mismatch warning
+    find "$APKTOOL_DIR/system/framework/services.jar" -type f -name "*RescueParty*.smali" | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/framework/services.jar/}"
+        mkdir -p "$EXTRA_SMALI/miscs/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/miscs/$rel"
+    done
+    grep -rlF "Build fingerprint is not consistent" "$APKTOOL_DIR/system/framework/services.jar" 2>/dev/null | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/framework/services.jar/}"
+        mkdir -p "$EXTRA_SMALI/miscs/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/miscs/$rel"
+    done
+    # Also capture ActivityManagerService$$ExternalSyntheticLambda* referencing showErrorDialog / vendor mismatch
+    grep -rlF "android.os.Build" "$APKTOOL_DIR/system/framework/services.jar/smali/com/android/server/am/" 2>/dev/null | head -n 10 | while IFS= read -r f; do
+        if grep -qE "isBuildConsistent|1040|vendor|fingerprint" "$f" 2>/dev/null; then
+            rel="${f#$APKTOOL_DIR/system/framework/services.jar/}"
+            mkdir -p "$EXTRA_SMALI/miscs/$(dirname "$rel")"
+            cp -f "$f" "$EXTRA_SMALI/miscs/$rel"
+        fi
+    done
+
+    # face_v3: check for any remaining references to biometrics/face/V3_0
+    grep -rl "biometrics/face/V3_0" "$APKTOOL_DIR/system/framework/services.jar" 2>/dev/null | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/framework/services.jar/}"
+        mkdir -p "$EXTRA_SMALI/face_v3/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/face_v3/$rel"
+    done
+fi
+
+if [ -d "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk" ]; then
+    grep -rlE "dvfs_policy_default|siop_dm1q|TABoostControllerSM8350|TABoostControllerSM8450|TABoostControllerSM8550|PerformanceFeature|PerformanceProperties" \
+        "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk" 2>/dev/null \
+        | head -n 30 | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk/}"
+        mkdir -p "$EXTRA_SMALI/SDHMS/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/SDHMS/$rel"
+    done
+fi
+
+if [ -d "$APKTOOL_DIR/system/app/MotionPhoto/MotionPhoto.apk" ]; then
+    grep -rl "7f420888" "$APKTOOL_DIR/system/app/MotionPhoto/MotionPhoto.apk" 2>/dev/null | head -n 15 | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/app/MotionPhoto/MotionPhoto.apk/}"
+        mkdir -p "$EXTRA_SMALI/MotionPhoto/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/MotionPhoto/$rel"
+    done
+fi
+
+# (D) Probe Samsung FUS for optical-FOD Snapdragon One UI 9 candidates (optional native SDK 37 BiometricSetting/surfaceflinger)
+{
+    echo "=== Samsung FUS Optical-FOD Snapdragon Probe ==="
+    for mc in "SM-A366B/EUX" "SM-S711U1/XAA" "SM-S7110/TGY"; do
+        m="${mc%/*}"; c="${mc#*/}"
+        ver="$(curl -fsSL --max-time 10 "https://fota-cloud-dn.ospserver.net/firmware/${c}/${m}/version.xml" 2>/dev/null | grep -oE '<latest[^>]*>[^<]+</latest>' | head -n 1 || echo "unavailable")"
+        echo "  $mc -> $ver"
+    done
+} | tee "$BUNDLE_DIR/fus_probe.txt" | sed 's/^/  /' >> "$SUMMARY" || true
 
 # ------------------------------------------------------------------------------
 # 7. Final Summary
