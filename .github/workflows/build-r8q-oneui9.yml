@@ -60,7 +60,7 @@ jobs:
             attr bc binutils-aarch64-linux-gnu ccache clang ffmpeg fuse3 \
             libbrotli-dev libbz2-dev libfuse3-dev libgtest-dev libprotobuf-dev \
             libunwind-dev libpcre2-dev libzstd-dev \
-            lld lz4 protobuf-compiler webp xxd
+            lld lz4 protobuf-compiler secilc webp xxd
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq "linux-modules-extra-$(uname -r)" || true
           sudo modprobe erofs || true
           sudo modprobe f2fs || true
@@ -73,6 +73,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: 'gradle'
+
+      - name: Cache compiled UN1CA host tools
+        uses: actions/cache@v4
+        with:
+          path: out/tools
+          key: unica-tools-ubuntu2404-${{ hashFiles('external/make.sh', '.gitmodules', 'external/patches/**') }}
 
       - name: Generate r8q build config
         run: |
