@@ -1,87 +1,81 @@
-From d362fbc2930067ca87a3f97fe18c270124e19ff1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Salvo Giangreco <giangrecosalvo9@gmail.com>
 Date: Thu, 23 Jul 2026 17:59:07 +0200
 Subject: [PATCH] Disable SUPPORT_XLNA_CONTROL support
 
+Rebased for One UI 9.0 (Android 17 / SDK 37).
 ---
- .../bluetooth/btservice/AdapterService.smali  |  8 ----
- .../le_scan/ScanManager$ScanNative.smali      | 44 +------------------
- 2 files changed, 1 insertion(+), 51 deletions(-)
-
 diff --git a/smali/com/android/bluetooth/btservice/AdapterService.smali b/smali/com/android/bluetooth/btservice/AdapterService.smali
-index b8684de..55ceeb4 100644
 --- a/smali/com/android/bluetooth/btservice/AdapterService.smali
 +++ b/smali/com/android/bluetooth/btservice/AdapterService.smali
-@@ -15018,14 +15018,6 @@
+@@ -16359,14 +16359,6 @@
  
-     iput-object p0, v7, Lcom/android/bluetooth/btservice/AdapterService;->mTelephonyManager:Landroid/telephony/TelephonyManager;
+     invoke-virtual {p0}, Lcom/android/bluetooth/btservice/AdapterService;->sarBackoffEnable()V
  
--    iget-object p0, v7, Lcom/android/bluetooth/btservice/AdapterService;->mSensorManager:Landroid/hardware/SensorManager;
+-    iget-object v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->mSensorManager:Landroid/hardware/SensorManager;
 -
--    invoke-virtual {p0, v5}, Landroid/hardware/SensorManager;->getDefaultSensor(I)Landroid/hardware/Sensor;
--
--    move-result-object p0
--
--    iput-object p0, v7, Lcom/android/bluetooth/btservice/AdapterService;->mAccelerSensor:Landroid/hardware/Sensor;
--
-     invoke-static {}, Lcom/android/bluetooth/btservice/AdapterService;->invalidateBluetoothCaches()V
- 
-     new-instance p0, Lcom/android/bluetooth/btservice/AdapterService$1;
-diff --git a/smali/com/android/bluetooth/le_scan/ScanManager$ScanNative.smali b/smali/com/android/bluetooth/le_scan/ScanManager$ScanNative.smali
-index ab4cc85..89518d9 100644
---- a/smali/com/android/bluetooth/le_scan/ScanManager$ScanNative.smali
-+++ b/smali/com/android/bluetooth/le_scan/ScanManager$ScanNative.smali
-@@ -5775,49 +5775,7 @@
- .end method
- 
- .method public startLNAControl(II)V
--    .locals 2
--
--    invoke-static {}, Lcom/android/bluetooth/btservice/AdapterService;->getAdapterService()Lcom/android/bluetooth/btservice/AdapterService;
+-    invoke-virtual {v0, v11}, Landroid/hardware/SensorManager;->getDefaultSensor(I)Landroid/hardware/Sensor;
 -
 -    move-result-object v0
 -
+-    iput-object v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->mAccelerSensor:Landroid/hardware/Sensor;
+-
+     invoke-static {}, Lcom/android/bluetooth/btservice/AdapterService;->invalidateBluetoothCaches()V
+ 
+     invoke-virtual {p0}, Lcom/android/bluetooth/btservice/AdapterService;->cacheLeAudioAllowlistDevicesFromProp()V
+@@ -24938,54 +24930,7 @@
+ .end method
+ 
+ .method public startAccelerSensor()V
+-    .locals 3
+-
+-    iget-object v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->mAccelerSensor:Landroid/hardware/Sensor;
+-
 -    if-nez v0, :cond_0
--
--    invoke-static {}, Lcom/android/bluetooth/le_scan/ScanManager;->-$$Nest$sfgetTAG()Ljava/lang/String;
--
--    move-result-object p0
--
--    const-string p1, "startLNAControl: adapterService is null"
--
--    invoke-static {p0, p1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
 -
 -    return-void
 -
 -    :cond_0
--    iget-object v1, p0, Lcom/android/bluetooth/le_scan/ScanManager$ScanNative;->this$0:Lcom/android/bluetooth/le_scan/ScanManager;
+-    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
 -
--    invoke-static {v1}, Lcom/android/bluetooth/le_scan/ScanManager;->-$$Nest$misScreenOn(Lcom/android/bluetooth/le_scan/ScanManager;)Z
+-    move-result-wide v0
 -
--    move-result v1
+-    iput-wide v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->preAcc_CurrentTime:J
 -
--    if-nez v1, :cond_1
+-    const/4 v0, 0x0
 -
--    invoke-virtual {p0, p1, p2}, Lcom/android/bluetooth/le_scan/ScanManager$ScanNative;->getDutyCycle(II)I
+-    iput v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->gAccelercnt:I
 -
--    move-result p0
+-    iget-object v0, p0, Lcom/android/bluetooth/btservice/AdapterService;->mSensorManager:Landroid/hardware/SensorManager;
 -
--    const/16 p1, 0x32
+-    iget-object v1, p0, Lcom/android/bluetooth/btservice/AdapterService;->mMainAccelerSensorListener:Landroid/hardware/SensorEventListener;
 -
--    if-lt p0, p1, :cond_1
+-    iget-object p0, p0, Lcom/android/bluetooth/btservice/AdapterService;->mAccelerSensor:Landroid/hardware/Sensor;
 -
--    invoke-virtual {v0}, Lcom/android/bluetooth/btservice/AdapterService;->startAccelerSensor()V
+-    const/4 v2, 0x3
 -
--    return-void
+-    invoke-virtual {v0, v1, p0, v2}, Landroid/hardware/SensorManager;->registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z
 -
--    :cond_1
--    const/4 p0, 0x0
+-    sget-object p0, Lcom/android/bluetooth/btservice/AdapterService;->TAG:Ljava/lang/String;
 -
--    invoke-virtual {v0, p0}, Lcom/android/bluetooth/btservice/AdapterService;->stopAccelerSensor(I)V
+-    new-instance v0, Ljava/lang/StringBuilder;
+-
+-    const-string v1, "[LNA]Acceler sensor registered at : "
+-
+-    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+-
+-    move-result-wide v1
+-
+-    invoke-virtual {v0, v1, v2}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-static {p0, v0}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
 +    .locals 0
  
      return-void
  .end method
--- 
-2.55.0
-

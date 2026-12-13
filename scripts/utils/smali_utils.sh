@@ -359,7 +359,11 @@ SMALI_PATCH()
                         next
                     }
                 } else if ($0 ~ /^[[:space:]]*const-string(\/jumbo)?/) {
-                    sub("\"" STR "\"", "\"" REP "\"")
+                    needle = "\"" STR "\""
+                    pos = index($0, needle)
+                    if (pos > 0) {
+                        $0 = substr($0, 1, pos - 1) "\"" REP "\"" substr($0, pos + length(needle))
+                    }
                 } else {
                     line = $0
                     gsub(/^[ \t]+|[ \t]+$/, "", line)

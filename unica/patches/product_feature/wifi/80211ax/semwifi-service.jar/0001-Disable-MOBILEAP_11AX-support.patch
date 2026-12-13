@@ -20,7 +20,7 @@ diff --git a/smali/com/samsung/android/server/wifi/ap/SemSoftApConfiguration.sma
  
      invoke-virtual {v0, v1}, Ljava/lang/StringBuffer;->append(Ljava/lang/String;)Ljava/lang/StringBuffer;
  
--    const-string v1, "SPF_Enhanced=true\nSPF_Enhanced_Menu=d2d\nSPF_Guest=lite\nSPF_MobileAp=true\nSPF_Concurrency=true\nSPF_11ax=true\nSPF_6G=false\nSPF_Dongle=false\nSPF_DualAp=true\n"
+-    const-string v1, "SPF_Enhanced=true\nSPF_Enhanced_Menu=d2d\nSPF_Guest=lite\nSPF_MobileAp=true\nSPF_Concurrency=true\nSPF_11ax=true\nSPF_6G=true\nSPF_Dongle=false\nSPF_DualAp=true\n"
 +    const-string v1, "SPF_Enhanced=true\nSPF_Enhanced_Menu=d2d\nSPF_Guest=lite\nSPF_MobileAp=true\nSPF_Concurrency=true\n"
 +
 +    invoke-virtual {v0, v1}, Ljava/lang/StringBuffer;->append(Ljava/lang/String;)Ljava/lang/StringBuffer;
@@ -55,7 +55,7 @@ diff --git a/smali/com/samsung/android/server/wifi/ap/SemSoftApConfiguration.sma
 +
 +    invoke-virtual {v0, v1}, Ljava/lang/StringBuffer;->append(Ljava/lang/String;)Ljava/lang/StringBuffer;
 +
-+    const-string v1, "SPF_6G=false\nSPF_Dongle=false\nSPF_DualAp=true\n"
++    const-string v1, "SPF_6G=true\nSPF_Dongle=false\nSPF_DualAp=true\n"
  
      invoke-virtual {v0, v1}, Ljava/lang/StringBuffer;->append(Ljava/lang/String;)Ljava/lang/StringBuffer;
  

@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq \
-            attr bc binutils-aarch64-linux-gnu ccache clang ffmpeg fuse3 \
+            attr bc binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi ccache clang ffmpeg fuse3 \
             libbrotli-dev libbz2-dev libfuse3-dev libgtest-dev libprotobuf-dev \
             libunwind-dev libpcre2-dev libzstd-dev \
             lld lz4 protobuf-compiler secilc webp xxd
@@ -129,9 +129,6 @@ jobs:
         run: |
           mv unica/mods unica/mods.disabled
           mkdir -p unica/mods
-          for keep in deknox knoxpatch; do
-            [ -d "unica/mods.disabled/$keep" ] && mv "unica/mods.disabled/$keep" "unica/mods/$keep"
-          done
           ./scripts/make_rom.sh -z
 
       - name: Build Full ROM zip
@@ -154,6 +151,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: r8q-oneui9-rom-${{ github.run_number }}
-          path: out/UN1CA_*.zip
-          if-no-files-found: ignore
+          path: |
+            out/UN1CA_*.zip
+            out/target/r8q/UN1CA_*.zip
+          if-no-files-found: error
           retention-days: 7

@@ -190,17 +190,40 @@ check_hex "legacy vold (sdFAT time_offset)" \
 
 # Dump targeted disassembly for the 3 binaries needing rebase (small text outputs!)
 if command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
-    # 3a. audioserver: search for 0x3f800000 (1.0f) and VoIP / AudioFlinger functions
+    # 3a. audioserver: find VoIP volume force-to-1.0f (mov w?, #0x3f800000; str; b) + VoIP call xrefs
     if [ -f "$SRC_FW_DIR/system/system/bin/audioserver" ]; then
-        {
-            echo "=== audioserver strings matching voip/volume/sec/audio ==="
-            strings -t x "$SRC_FW_DIR/system/system/bin/audioserver" | grep -iE "voip|voice_vol|max_vol|aosp|setVoice|PlaybackThread" | head -n 80 || true
-            echo "=== audioserver dynamic symbols matching voip/volume/audioflinger/AudioSystem ==="
-            aarch64-linux-gnu-nm -D -C "$SRC_FW_DIR/system/system/bin/audioserver" 2>/dev/null | grep -iE "voip|volume|audioflinger|Playback" | head -n 80 || true
-            echo "=== audioserver instructions loading #0x3f80 (1.0f) or mov w8, #0x3f800000 ==="
-            aarch64-linux-gnu-objdump -d "$SRC_FW_DIR/system/system/bin/audioserver" 2>/dev/null \
-                | grep -B 12 -A 20 -E "3f80|a752|f0a752" | head -n 300 || true
-        } > "$DISASM_DIR/audioserver.txt"
+        python3 - "$SRC_FW_DIR/system/system/bin/audioserver" "$DISASM_DIR/audioserver.txt" <<'PYEOF' || true
+import re, subprocess, sys
+bin_path, out_path = sys.argv[1], sys.argv[2]
+dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-dC", bin_path], text=True, errors="ignore").splitlines()
+out = [f"=== audioserver total disasm lines: {len(dis)} ===\n"]
+
+out.append("\n=== 1. ALL mov w?, #0x3f800000 followed within 6 insns by str & branch ===\n")
+hits = 0
+for i, l in enumerate(dis):
+    if "#0x3f800000" in l or "fmov\ts" in l and "#1.00000000" in l:
+        win_next = "\n".join(dis[i:min(len(dis), i+8)])
+        if "\tstr\t" in win_next and re.search(r"\tb\t", win_next):
+            hits += 1
+            out.append(f"--- 1.0f+str+b hit {hits} at line {i+1} ---\n")
+            out.append("\n".join(dis[max(0, i-25):min(len(dis), i+35)]) + "\n")
+
+out.append(f"\n=== 2. ALL mov w?, #0x3f800000 (summary list) ===\n")
+for i, l in enumerate(dis):
+    if "#0x3f800000" in l:
+        nxt = dis[i+1].strip() if i+1 < len(dis) else ""
+        nxt2 = dis[i+2].strip() if i+2 < len(dis) else ""
+        out.append(f"L{i+1}: {l.strip()}  ||  {nxt}  ||  {nxt2}\n")
+
+out.append("\n=== 3. ALL bl calls to isInVoipOrCallFwdEnabled / setVoipAospEnabled / setVoiceVolume / isStreamVolumeMute ===\n")
+for i, l in enumerate(dis):
+    if "\tbl\t" in l and any(k in l for k in ["isInVoipOrCallFwdEnabled", "setVoipAospEnabled", "setVoiceVolume", "isStreamVolumeMute", "getVoiceTxVolume"]):
+        out.append(f"--- VoIP/Vol BL at line {i+1}: {l.strip()} ---\n")
+        out.append("\n".join(dis[max(0, i-15):min(len(dis), i+40)]) + "\n")
+
+with open(out_path, "w") as f:
+    f.writelines(out[:4000])
+PYEOF
     fi
 
     # 3b. surfaceflinger: find exact xrefs to "ro.product.first_api_level" and "IQtiComposer"
@@ -242,61 +265,142 @@ with open(out_path, "w") as f:
 PYEOF
     fi
 
-    # 3c. libstagefright.so (64-bit & 32-bit): disassemble ACodec::configureCodec & setupVideoEncoder around HDR10 / recording-mode
+    # 3c. libstagefright.so (64-bit & 32-bit): disassemble setupHEVCEncoderParameters + xrefs to HDR10Plus strings
     if [ -f "$SRC_FW_DIR/system/system/lib64/libstagefright.so" ]; then
         python3 - "$SRC_FW_DIR/system/system/lib64/libstagefright.so" "$DISASM_DIR/libstagefright_64.txt" <<'PYEOF' || true
 import re, subprocess, sys
 bin_path, out_path = sys.argv[1], sys.argv[2]
-out = ["=== libstagefright 64-bit ACodec symbols ===\n"]
+out = ["=== libstagefright 64-bit ACodec HDR10/HEVC symbols ===\n"]
 nm = subprocess.check_output(["aarch64-linux-gnu-nm", "-D", bin_path], text=True, errors="ignore")
-syms = []
+hevc_syms = []
 for l in nm.splitlines():
-    if "ACodec" in l and any(k in l for k in ["configureCodec", "setupVideoEncoder", "setupVideoDecoder"]):
+    if "ACodec" in l and any(k in l for k in ["setupHEVCEncoderParameters", "configureCodec", "setupVideoEncoder", "HDR10"]):
         out.append(l + "\n")
         parts = l.split()
-        if len(parts) >= 3:
-            syms.append(parts[2])
-out.append("\n=== strings matching HDR10 / recording-mode / hevc / 7f420888 ===\n")
+        if len(parts) >= 3 and "setupHEVCEncoderParameters" in parts[2]:
+            hevc_syms.append(parts[2])
+
+# Find exact virtual addresses of HDR10Plus strings using readelf LOAD mapping
+ph = subprocess.check_output(["readelf", "-lW", bin_path], text=True, errors="ignore")
+loads = []
+for l in ph.splitlines():
+    m = re.match(r"\s*LOAD\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)", l)
+    if m:
+        off, vaddr, filesz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
+        loads.append((off, filesz, vaddr))
+
+def foff_to_vaddr(foff):
+    for off, filesz, vaddr in loads:
+        if off <= foff < off + filesz:
+            return vaddr + (foff - off)
+    return foff
+
+targets = []
 st = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
+out.append("\n=== target strings ===\n")
 for l in st.splitlines():
-    if any(k in l.lower() for k in ["hdr10", "recording-mode", "recording_mode", "hevc", "0x7f420888"]):
-        out.append(l + "\n")
-for sym in syms[:3]:
-    out.append(f"\n=== objdump --disassemble={sym} (filtered around HDR10/cbz/0x330/bl) ===\n")
-    d = subprocess.check_output(["aarch64-linux-gnu-objdump", "-d", f"--disassemble={sym}", bin_path], text=True, errors="ignore").splitlines()
-    out.append(f"Total instructions in {sym}: {len(d)}\n")
-    # Look for #0x330 or #0x328 or #0x338 ldr after cbz w0, or recording-mode string xrefs
-    for i, l in enumerate(d):
-        if ("cbz\tw0," in l or "cbnz\tw0," in l) and i > 0 and "bl\t" in d[i-1]:
-            win = "\n".join(d[max(0, i-4):min(len(d), i+16)])
-            if any(k in win for k in ["#0x3", "ldr\tx2", "0x7f", "hdr", "hevc", "video"]):
-                out.append(f"--- candidate at line {i+1} ---\n" + win + "\n")
+    if any(k in l for k in ["Do not enable feature for HDR10Plus recording", "Set to OMX_VIDEO_HEVCProfileMain10HDR10", "param-meta-recording-mode", "recording-mode"]):
+        m = re.match(r"\s*([0-9a-fA-F]+)\s+(.*)", l)
+        if m:
+            foff = int(m.group(1), 16)
+            va = foff_to_vaddr(foff)
+            out.append(f"foff=0x{foff:x} vaddr=0x{va:x} {m.group(2)}\n")
+            targets.append((va, m.group(2)))
+
+for sym in hevc_syms[:2]:
+    out.append(f"\n=== FULL DISASM of {sym} ===\n")
+    d = subprocess.check_output(["aarch64-linux-gnu-objdump", "-dC", f"--disassemble={sym}", bin_path], text=True, errors="ignore")
+    out.append(d + "\n")
+
+dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-dC", bin_path], text=True, errors="ignore").splitlines()
+for va, text in targets:
+    page = va & ~0xfff
+    off = va & 0xfff
+    out.append(f"\n=== XREFS to 0x{va:x} (page 0x{page:x}, off 0x{off:x}) {text!r} ===\n")
+    page_pat = f" {page:x} "
+    off_pat = f"#0x{off:x}"
+    hits = 0
+    for i, l in enumerate(dis):
+        if "adrp" in l and page_pat in l:
+            if off_pat in "\n".join(dis[i:min(len(dis), i+8)]):
+                hits += 1
+                out.append(f"--- hit {hits} at line {i+1} ---\n")
+                out.append("\n".join(dis[max(0, i-45):min(len(dis), i+40)]) + "\n")
+                if hits >= 4:
+                    break
+
 with open(out_path, "w") as f:
-    f.writelines(out[:1200])
+    f.writelines(out[:4500])
 PYEOF
     fi
     if [ -f "$SRC_FW_DIR/system/system/lib/libstagefright.so" ]; then
-        {
-            echo "=== libstagefright 32-bit ACodec symbols ==="
-            (arm-linux-gnueabi-nm -D "$SRC_FW_DIR/system/system/lib/libstagefright.so" 2>/dev/null \
-                || nm -D "$SRC_FW_DIR/system/system/lib/libstagefright.so" 2>/dev/null || true) \
-                | grep -E "ACodec.*(configureCodec|setupVideoEncoder)" | head -n 20 || true
-            echo "=== libstagefright 32-bit 0028 ??d1 ??4c 0620 pattern scan ==="
-            python3 - "$SRC_FW_DIR/system/system/lib/libstagefright.so" <<'PYEOF' || true
-import re, sys
-data = open(sys.argv[1], "rb").read()
-# Match Thumb-2: cmp r0, #0 (00 28); bne.n (?? d1); ldr r4, [pc, #?] (?? 4c); movs r0, #6 (06 20)
-for m in re.finditer(b"\x00\x28.\xd1.\x4c\x06\x20", data):
-    off = m.start()
-    ctx = data[max(0, off-8):min(len(data), off+16)].hex()
-    print(f"32-bit exact Thumb-2 candidate at file offset 0x{off:x}: {ctx}")
-# Broader: cmp r0, #0 (00 28); bne.n (?? d1) followed within 6 bytes by movs r0, #6 (06 20)
-for m in re.finditer(b"\x00\x28.\xd1.{0,6}\x06\x20", data, re.DOTALL):
-    off = m.start()
-    ctx = data[max(0, off-8):min(len(data), off+16)].hex()
-    print(f"32-bit broad Thumb-2 candidate at file offset 0x{off:x}: {ctx}")
+        python3 - "$SRC_FW_DIR/system/system/lib/libstagefright.so" "$DISASM_DIR/libstagefright_32.txt" <<'PYEOF' || true
+import re, shutil, subprocess, sys
+bin_path, out_path = sys.argv[1], sys.argv[2]
+objdump = shutil.which("arm-linux-gnueabi-objdump") or shutil.which("arm-linux-gnueabihf-objdump")
+nm_bin = shutil.which("arm-linux-gnueabi-nm") or shutil.which("nm")
+out = [f"=== libstagefright 32-bit (objdump={objdump}) ===\n"]
+
+nm = subprocess.check_output([nm_bin, "-D", bin_path], text=True, errors="ignore")
+hevc_syms = []
+enc_syms = []
+for l in nm.splitlines():
+    if "ACodec" in l and any(k in l for k in ["setupHEVCEncoderParameters", "configureCodec", "setupVideoEncoder", "HDR10"]):
+        out.append(l + "\n")
+        parts = l.split()
+        if len(parts) >= 3:
+            if "setupHEVCEncoderParameters" in parts[2]:
+                hevc_syms.append(parts[2])
+            elif "setupVideoEncoder" in parts[2] or "configureCodec" in parts[2]:
+                enc_syms.append(parts[2])
+
+ph = subprocess.check_output(["readelf", "-lW", bin_path], text=True, errors="ignore")
+loads = []
+for l in ph.splitlines():
+    m = re.match(r"\s*LOAD\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)", l)
+    if m:
+        loads.append((int(m.group(1), 16), int(m.group(3), 16), int(m.group(2), 16)))
+
+def foff_to_vaddr(foff):
+    for off, filesz, vaddr in loads:
+        if off <= foff < off + filesz:
+            return vaddr + (foff - off)
+    return foff
+
+target_vas = []
+st = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
+out.append("\n=== 32-bit target strings ===\n")
+for l in st.splitlines():
+    if any(k in l for k in ["Do not enable feature for HDR10Plus recording", "Set to OMX_VIDEO_HEVCProfileMain10HDR10", "param-meta-recording-mode"]):
+        m = re.match(r"\s*([0-9a-fA-F]+)\s+(.*)", l)
+        if m:
+            foff = int(m.group(1), 16)
+            va = foff_to_vaddr(foff)
+            out.append(f"foff=0x{foff:x} vaddr=0x{va:x} {m.group(2)}\n")
+            target_vas.append((va, m.group(2)))
+
+if objdump:
+    for sym in hevc_syms[:2]:
+        out.append(f"\n=== FULL 32-bit DISASM of {sym} ===\n")
+        d = subprocess.check_output([objdump, "-dC", f"--disassemble={sym}", bin_path], text=True, errors="ignore")
+        out.append(d + "\n")
+    # Also scan setupVideoEncoder & configureCodec for literal-pool refs near HDR10Plus strings or movs r0, #6 after bne
+    for sym in enc_syms[:2]:
+        d = subprocess.check_output([objdump, "-dC", f"--disassemble={sym}", bin_path], text=True, errors="ignore").splitlines()
+        out.append(f"\n=== 32-bit {sym} ({len(d)} lines) hits for HDR10/movs r0,#6/cmp r0,#0 ===\n")
+        for i, l in enumerate(d):
+            if "movs\tr0, #6" in l and any("bne" in x or "beq" in x or "cbz" in x or "cbnz" in x for x in d[max(0, i-6):i]):
+                out.append(f"--- movs r0,#6 candidate at line {i+1} ---\n")
+                out.append("\n".join(d[max(0, i-20):min(len(d), i+20)]) + "\n")
+            # Also check PC-relative add pc comment matching target string vaddr
+            for va, txt in target_vas:
+                if f"{va:x}" in l:
+                    out.append(f"--- vaddr 0x{va:x} ({txt}) at line {i+1} ---\n")
+                    out.append("\n".join(d[max(0, i-25):min(len(d), i+25)]) + "\n")
+
+with open(out_path, "w") as f:
+    f.writelines(out[:4500])
 PYEOF
-        } > "$DISASM_DIR/libstagefright_32.txt"
     fi
 fi
 log_sum ""
@@ -407,43 +511,19 @@ HEX_PATCH() {
         # If libbluetooth_jni.so failed inside temporary APEX unpack, capture its VaultKeeper disassembly right now!
         if [[ "$1" == *"libbluetooth_jni.so" ]] && [ -f "$1" ] && command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
             python3 - "$1" "$DISASM_DIR/libbluetooth_jni.txt" <<'PYEOF' || true
-import re, subprocess, sys
+import subprocess, sys
 bin_path, out_path = sys.argv[1], sys.argv[2]
-out = ["=== libbluetooth_jni.so VaultKeeper strings ===\n"]
-st = subprocess.check_output(["strings", "-t", "x", bin_path], text=True, errors="ignore")
-targets = []
-for l in st.splitlines():
-    if any(k in l.lower() for k in ["vaultkeeper", "vk_key", "bt_vk", "is_vk", "security.vault"]):
-        out.append(l + "\n")
-        m = re.match(r"\s*([0-9a-fA-F]+)\s+(.*)", l)
-        if m:
-            targets.append((int(m.group(1), 16), m.group(2)))
-out.append("\n=== libbluetooth_jni.so dynamic symbols matching vault/vk/key ===\n")
-nm = subprocess.check_output(["aarch64-linux-gnu-nm", "-D", "-C", bin_path], text=True, errors="ignore")
-for l in nm.splitlines():
-    if any(k in l.lower() for k in ["vault", "vk_", "keystore", "security"]):
-        out.append(l + "\n")
-dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-d", bin_path], text=True, errors="ignore").splitlines()
-out.append("\n=== tbnz w8, #0 preceded by ldrb w8 ===\n")
+out = ["=== libbluetooth_jni.so VaultKeeper PLT calls (objdump -dC) ===\n"]
+dis = subprocess.check_output(["aarch64-linux-gnu-objdump", "-dC", bin_path], text=True, errors="ignore").splitlines()
+out.append(f"Total disasm lines: {len(dis)}\n")
 hits = 0
-for i in range(1, len(dis)):
-    if "tbnz\tw8, #0," in dis[i] and "ldrb\tw8," in dis[i-1]:
+for i, l in enumerate(dis):
+    if "VaultKeeperManager" in l and ("\tbl\t" in l or "\tb\t" in l):
         hits += 1
-        out.append(f"--- ldrb+tbnz hit {hits} at line {i+1} ---\n")
-        out.append("\n".join(dis[max(0, i-15):min(len(dis), i+30)]) + "\n")
-        if hits >= 15:
-            break
-for addr, text in targets[:6]:
-    page = addr & ~0xfff
-    off = addr & 0xfff
-    out.append(f"\n=== XREFS to 0x{addr:x} {text!r} ===\n")
-    for i, l in enumerate(dis):
-        if "adrp" in l and f" {page:x} " in l:
-            if f"#0x{off:x}" in "\n".join(dis[i:min(len(dis), i+8)]):
-                out.append("\n".join(dis[max(0, i-25):min(len(dis), i+35)]) + "\n")
-                break
+        out.append(f"\n--- VaultKeeperManager call {hits} at line {i+1}: {l.strip()} ---\n")
+        out.append("\n".join(dis[max(0, i-75):min(len(dis), i+45)]) + "\n")
 with open(out_path, "w") as f:
-    f.writelines(out[:1500])
+    f.writelines(out[:4500])
 PYEOF
         fi
         CURRENT_MOD_FAILS=$((CURRENT_MOD_FAILS + 1))
@@ -580,6 +660,9 @@ log_sum ""
 log_sum "[6b/7] Post-Patch SELinux secilc, ABI Check, Extra Smali & FUS Probe"
 
 # (A) Post-patch SELinux compilation check on real $WORK_DIR CILs
+WORK_SYS_EXT="$WORK_DIR/system_ext"
+[ ! -d "$WORK_SYS_EXT" ] && WORK_SYS_EXT="$WORK_DIR/system/system/system_ext"
+
 if command -v secilc >/dev/null 2>&1; then
     POST_CIL_TMP="$(mktemp -d)"
     # Strip Android 17 (nlmsg ...) xperm ONLY from temp copy so Ubuntu 24.04 secilc 3.5 can compile policyvers 30
@@ -589,9 +672,9 @@ if command -v secilc >/dev/null 2>&1; then
         "$POST_CIL_TMP/plat_sepolicy.cil" \
         "$WORK_DIR/system/system/etc/selinux/mapping/30.0.cil" \
         "$WORK_DIR/system/system/etc/selinux/mapping/30.0.compat.cil" \
-        "$WORK_DIR/system_ext/etc/selinux/system_ext_sepolicy.cil" \
-        "$WORK_DIR/system_ext/etc/selinux/mapping/30.0.cil" \
-        "$WORK_DIR/system_ext/etc/selinux/mapping/30.0.compat.cil" \
+        "$WORK_SYS_EXT/etc/selinux/system_ext_sepolicy.cil" \
+        "$WORK_SYS_EXT/etc/selinux/mapping/30.0.cil" \
+        "$WORK_SYS_EXT/etc/selinux/mapping/30.0.compat.cil" \
         "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" \
         "$WORK_DIR/product/etc/selinux/mapping/30.0.cil" \
         "$WORK_DIR/product/etc/selinux/mapping/30.0.compat.cil" \
@@ -605,6 +688,12 @@ if command -v secilc >/dev/null 2>&1; then
         log_sum "  [PASS] Post-patch SELinux secilc -c 30 compiled cleanly (0 errors)!"
     else
         log_sum "  [FAIL] Post-patch SELinux secilc -c 30 failed (see selinux_test/secilc_post_patch.log):"
+        {
+            echo "=== POST_INPUTS ==="
+            printf "  %s\n" "${POST_INPUTS[@]}"
+            echo "=== product_sepolicy.cil head ==="
+            head -n 30 "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" 2>/dev/null || true
+        } >> "$SELINUX_DIR/secilc_post_patch.log"
         head -n 30 "$SELINUX_DIR/secilc_post_patch.log" | sed 's/^/    /' | tee -a "$SUMMARY"
         echo "[AUDIT_FAIL][SELINUX_SECILC] post-patch secilc -c 30 failed" >> "$FAILURES"
     fi
@@ -617,7 +706,8 @@ import os, re, subprocess, sys, zipfile
 work_dir, out_path = sys.argv[1], sys.argv[2]
 lib_dirs_64 = [
     "system/system/lib64", "system/system/lib64/bootstrap", "system/system/lib64/vndk-30",
-    "system_ext/lib64", "product/lib64", "vendor/lib64", "vendor/lib64/hw", "odm/lib64",
+    "system_ext/lib64", "system/system/system_ext/lib64", "product/lib64",
+    "vendor/lib64", "vendor/lib64/hw", "odm/lib64",
 ]
 avail64 = set()
 for d in lib_dirs_64:
@@ -629,8 +719,8 @@ for d in lib_dirs_64:
 # Also count runtime APEX libs (art, conscrypt, i18n, statsd, neuralnetworks, etc.) as known runtime libs
 apex_known = {
     "libc.so", "libm.so", "libdl.so", "libdl_android.so", "liblog.so", "libz.so",
-    "libart.so", "libartbase.so", "libnativehelper.so", "libnativebridge.so", "libnativeloader.so",
-    "libicuuc.so", "libicui18n.so", "libandroidicu.so", "libcrypto.so", "libssl.so",
+    "libart.so", "libartbase.so", "libsigchain.so", "libnativehelper.so", "libnativebridge.so", "libnativeloader.so",
+    "libicu.so", "libicuuc.so", "libicui18n.so", "libandroidicu.so", "libcrypto.so", "libssl.so",
     "libstatspull.so", "libstatssocket.so", "libneuralnetworks.so", "libvndksupport.so",
     "libPlatformProperties.so", "libclang_rt.ubsan_minimal-aarch64-android.so",
 }
@@ -726,6 +816,13 @@ if [ -d "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungD
         rel="${f#$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk/}"
         mkdir -p "$EXTRA_SMALI/SDHMS/$(dirname "$rel")"
         cp -f "$f" "$EXTRA_SMALI/SDHMS/$rel"
+    done
+    grep -rlF "Ln5/i0;->q:Z" \
+        "$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk" 2>/dev/null \
+        | head -n 20 | while IFS= read -r f; do
+        rel="${f#$APKTOOL_DIR/system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk/}"
+        mkdir -p "$EXTRA_SMALI/SDHMS_q/$(dirname "$rel")"
+        cp -f "$f" "$EXTRA_SMALI/SDHMS_q/$rel"
     done
 fi
 

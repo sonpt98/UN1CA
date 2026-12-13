@@ -14,10 +14,17 @@ SMALI_PATCH "system" "system/framework/framework.jar" \
 
 # shellcheck disable=SC2016
 # Disable RescueParty
-SMALI_PATCH "system" "system/framework/services.jar" \
-    "smali/com/android/server/RescueParty.smali" "return" \
-    '-$$Nest$smisDisabled()Z' \
-    'true'
+DECODE_APK "system" "system/framework/services.jar"
+if [ -f "$APKTOOL_DIR/system/framework/services.jar/smali/com/android/server/RescueParty.smali" ]; then
+    SMALI_PATCH "system" "system/framework/services.jar" \
+        "smali/com/android/server/RescueParty.smali" "return" \
+        '-$$Nest$smisDisabled()Z' \
+        'true'
+elif [ -f "$APKTOOL_DIR/system/framework/services.jar/smali/com/android/server/SecRescueParty.smali" ]; then
+    SMALI_PATCH "system" "system/framework/services.jar" \
+        "smali/com/android/server/SecRescueParty.smali" "null" \
+        'secRescuePartyRegisterHealthObserver(Landroid/content/Context;)V'
+fi
 
 # Better model detection in FreecessController
 SMALI_PATCH "system" "system/framework/services.jar" \
