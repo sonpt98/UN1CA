@@ -483,7 +483,10 @@ if [ "$TARGET_PLATFORM_SDK_VERSION" -lt "35" ]; then
             'configCodec(Lcom/samsung/android/sum/core/message/Message;)V' \
             'const v4, 0x7f420888' \
             'const v4, 0x7f000789'
-        if xxd -p -c 0 "$WORK_DIR/system/system/lib/libstagefright.so" | grep -q "ceec002848d1724c0620"; then
+        if xxd -p -c 0 "$WORK_DIR/system/system/lib/libstagefright.so" | grep -q "2cf156ed002847d102205390"; then
+            HEX_PATCH "$WORK_DIR/system/system/lib/libstagefright.so" \
+                "2cf156ed002847d102205390" "2cf156ed002847e002205390"
+        elif xxd -p -c 0 "$WORK_DIR/system/system/lib/libstagefright.so" | grep -q "ceec002848d1724c0620"; then
             HEX_PATCH "$WORK_DIR/system/system/lib/libstagefright.so" \
                 "ceec002848d1724c0620" "ceec002848e0724c0620"
         elif xxd -p -c 0 "$WORK_DIR/system/system/lib/libstagefright.so" | grep -q "aaea002879d1264c0620"; then
@@ -492,7 +495,10 @@ if [ "$TARGET_PLATFORM_SDK_VERSION" -lt "35" ]; then
         else
             ABORT "No known patch available for the supplied libstagefright.so"
         fi
-        if xxd -p -c 0 "$WORK_DIR/system/system/lib64/libstagefright.so" | grep -q "70690594205100347a9a40f9"; then
+        if xxd -p -c 0 "$WORK_DIR/system/system/lib64/libstagefright.so" | grep -q "f0f5059440470034e8af40b9"; then
+            HEX_PATCH "$WORK_DIR/system/system/lib64/libstagefright.so" \
+                "f0f5059440470034e8af40b9" "f0f505941f2003d5e8af40b9"
+        elif xxd -p -c 0 "$WORK_DIR/system/system/lib64/libstagefright.so" | grep -q "70690594205100347a9a40f9"; then
             HEX_PATCH "$WORK_DIR/system/system/lib64/libstagefright.so" \
                 "70690594205100347a9a40f9" "706905941f2003d57a9a40f9"
         elif xxd -p -c 0 "$WORK_DIR/system/system/lib64/libstagefright.so" | grep -q "864d0594604d00347a9a40f9"; then

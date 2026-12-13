@@ -178,12 +178,12 @@ check_hex "r8q/voip audioserver" \
 check_hex "legacy surfaceflinger (IQtiComposer)" \
     "$SRC_FW_DIR/system/system/bin/surfaceflinger" \
     "9f8a00712b03005400068052"
-check_hex "legacy libstagefright.so (32-bit v1)" \
+check_hex "legacy libstagefright.so (32-bit OneUI9)" \
     "$SRC_FW_DIR/system/system/lib/libstagefright.so" \
-    "ceec002848d1724c0620"
-check_hex "legacy libstagefright.so (64-bit v1)" \
+    "2cf156ed002847d102205390"
+check_hex "legacy libstagefright.so (64-bit OneUI9)" \
     "$SRC_FW_DIR/system/system/lib64/libstagefright.so" \
-    "70690594205100347a9a40f9"
+    "f0f5059440470034e8af40b9"
 check_hex "legacy vold (sdFAT time_offset)" \
     "$SRC_FW_DIR/system/system/bin/vold" \
     "2c74696d655f6f66667365743d2564"
@@ -647,10 +647,10 @@ WORK_SYS_EXT="$WORK_DIR/system_ext"
 
 if command -v secilc >/dev/null 2>&1; then
     POST_CIL_TMP="$(mktemp -d)"
-    # Strip Android 17 (nlmsg ...) xperm ONLY from temp copies so Ubuntu 24.04 secilc 3.5 can validate policyvers 30
-    grep -v "(nlmsg " "$WORK_DIR/system/system/etc/selinux/plat_sepolicy.cil" > "$POST_CIL_TMP/plat_sepolicy.cil" 2>/dev/null || true
-    grep -v "(nlmsg " "$WORK_SYS_EXT/etc/selinux/system_ext_sepolicy.cil" > "$POST_CIL_TMP/system_ext_sepolicy.cil" 2>/dev/null || true
-    grep -v "(nlmsg " "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" > "$POST_CIL_TMP/product_sepolicy.cil" 2>/dev/null || true
+    # Strip Android 17 (nlmsg ...) xperm & netlink_xperm policycap ONLY from temp copies so Ubuntu 24.04 secilc 3.5 can validate policyvers 30
+    grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_DIR/system/system/etc/selinux/plat_sepolicy.cil" > "$POST_CIL_TMP/plat_sepolicy.cil" 2>/dev/null || true
+    grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_SYS_EXT/etc/selinux/system_ext_sepolicy.cil" > "$POST_CIL_TMP/system_ext_sepolicy.cil" 2>/dev/null || true
+    grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" > "$POST_CIL_TMP/product_sepolicy.cil" 2>/dev/null || true
     POST_INPUTS=()
     for f in \
         "$POST_CIL_TMP/plat_sepolicy.cil" \

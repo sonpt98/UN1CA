@@ -129,7 +129,61 @@ jobs:
         run: |
           mv unica/mods unica/mods.disabled
           mkdir -p unica/mods
+          ./scripts/make_rom.sh -x
+          echo "=== Post-patch SELinux secilc -c 30 verification ==="
+          mkdir -p "$OUT_DIR/audit-bundle"
+          POST_CIL_TMP="$(mktemp -d)"
+          WORK_SYS_EXT="$WORK_DIR/system_ext"
+          [ ! -d "$WORK_SYS_EXT" ] && WORK_SYS_EXT="$WORK_DIR/system/system/system_ext"
+          grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_DIR/system/system/etc/selinux/plat_sepolicy.cil" > "$POST_CIL_TMP/plat_sepolicy.cil"
+          grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_SYS_EXT/etc/selinux/system_ext_sepolicy.cil" > "$POST_CIL_TMP/system_ext_sepolicy.cil"
+          grep -vE "\(nlmsg |\(policycap netlink_xperm\)" "$WORK_DIR/product/etc/selinux/product_sepolicy.cil" > "$POST_CIL_TMP/product_sepolicy.cil"
+          POST_INPUTS=(
+            "$POST_CIL_TMP/plat_sepolicy.cil"
+            "$WORK_DIR/system/system/etc/selinux/mapping/30.0.cil"
+            "$WORK_DIR/system/system/etc/selinux/mapping/30.0.compat.cil"
+            "$POST_CIL_TMP/system_ext_sepolicy.cil"
+            "$WORK_SYS_EXT/etc/selinux/mapping/30.0.cil"
+            "$WORK_SYS_EXT/etc/selinux/mapping/30.0.compat.cil"
+            "$POST_CIL_TMP/product_sepolicy.cil"
+            "$WORK_DIR/vendor/etc/selinux/plat_pub_versioned.cil"
+            "$WORK_DIR/vendor/etc/selinux/vendor_sepolicy.cil"
+          )
+          [ -s "$WORK_DIR/product/etc/selinux/mapping/30.0.cil" ] && POST_INPUTS+=("$WORK_DIR/product/etc/selinux/mapping/30.0.cil")
+          [ -s "$WORK_DIR/odm/etc/selinux/odm_sepolicy.cil" ] && POST_INPUTS+=("$WORK_DIR/odm/etc/selinux/odm_sepolicy.cil")
+          secilc -m -M true -G -N -c 30 "${POST_INPUTS[@]}" -o "$POST_CIL_TMP/policy" -f /dev/null
+          echo "[PASS] Post-patch SELinux secilc -c 30 compiled with 0 errors!" | tee "$OUT_DIR/audit-bundle/build_verify.txt"
+          rm -rf "$POST_CIL_TMP"
+          echo "=== Freeing apktool & extracted FW payloads (~17 GB) before image packing ==="
+          rm -rf "$APKTOOL_DIR"
+          find "$FW_DIR" -mindepth 2 ! -name "build.prop" ! -name ".extracted" -type f -delete 2>/dev/null || true
+          df -h
+          echo "=== Packing EROFS partitions & flashable ROM zip ==="
           ./scripts/make_rom.sh -z
+          {
+            echo "=== Built Flashable ROM ZIP ==="
+            ls -lh "$OUT_DIR"/UN1CA_*.zip 2>/dev/null || ls -lh out/UN1CA_*.zip out/target/r8q/UN1CA_*.zip 2>/dev/null
+            sha256sum "$OUT_DIR"/UN1CA_*.zip 2>/dev/null || sha256sum out/UN1CA_*.zip out/target/r8q/UN1CA_*.zip 2>/dev/null
+            echo "=== Partition Image Sizes Inside target_files.zip ==="
+            for tf in "$OUT_DIR"/*-target_files.zip out/*-target_files.zip out/target/r8q/*-target_files.zip; do
+              if [ -f "$tf" ]; then
+                unzip -l "$tf"
+                echo "=== build_info.txt ==="
+                unzip -p "$tf" build_info.txt
+                break
+              fi
+            done
+            echo "=== Partition Image Sizes Inside Flashable ROM ZIP ==="
+            for rz in "$OUT_DIR"/UN1CA_*.zip out/UN1CA_*.zip out/target/r8q/UN1CA_*.zip; do
+              if [ -f "$rz" ]; then
+                unzip -l "$rz"
+                echo "=== dynamic_partitions_op_list ==="
+                unzip -p "$rz" dynamic_partitions_op_list 2>/dev/null || true
+                break
+              fi
+            done
+          } | tee -a "$OUT_DIR/audit-bundle/build_verify.txt"
+          df -h
 
       - name: Build Full ROM zip
         if: inputs.mode == 'full_zip'
@@ -154,5 +208,6 @@ jobs:
           path: |
             out/UN1CA_*.zip
             out/target/r8q/UN1CA_*.zip
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
