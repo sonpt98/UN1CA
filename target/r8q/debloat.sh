@@ -25,6 +25,7 @@ system/priv-app/GameDriver-SM8550
 
 # system_ext clean-up
 SYSTEM_EXT_DEBLOAT+="
+app/QCC
 etc/permissions/com.qti.location.sdk.xml
 etc/permissions/com.qualcomm.location.xml
 etc/permissions/privapp-permissions-com.qualcomm.location.xml

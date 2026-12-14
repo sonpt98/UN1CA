@@ -34,6 +34,11 @@ SET_METADATA "vendor" "etc/ueventd.rc" 0 0 644 "u:object_r:vendor_configs_file:s
 if ! grep -q '^/dev/ion[[:space:]]' "$WORK_DIR/vendor/etc/selinux/vendor_file_contexts"; then
     EVAL "printf '\n/dev/ion\t\tu:object_r:ion_device:s0\n' >> \"$WORK_DIR/vendor/etc/selinux/vendor_file_contexts\""
 fi
+# Android 17 bionic/scudo calls mremap(..., MREMAP_MAYMOVE) which old Android 13 seccomp policy blocks with SIGSYS,
+# hanging mediaserver and SecSetupWizard video playback
+if [ -f "$WORK_DIR/vendor/etc/seccomp_policy/samsung.software.media.c2-base-policy" ]; then
+    EVAL "sed -i 's/^mremap: arg3 == 3$/mremap: 1\nfsetxattr: 1\nsetsockopt: 1\nsendmsg: 1\ngetppid: 1\nrecvfrom: 1\nuname: 1/' \"$WORK_DIR/vendor/etc/seccomp_policy/samsung.software.media.c2-base-policy\""
+fi
 
 # Force disable ScenarioManager::IsSupported3rdPartyYuvCapture()
 # Before: [bne #0xdabb8]

@@ -59,7 +59,6 @@
 
     <overheatcontrol>
         <complex>
-            <MW     formula="AP*BAT"    temp="490.450"     />
             <LTB    formula="AP*BAT"    temp="490.450"     />
             <LCD    formula="AP*BAT"    temp="470.430"     />
             <GDM    formula="AP*BAT"    temp="430.430"     />
