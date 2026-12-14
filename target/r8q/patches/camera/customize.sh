@@ -57,3 +57,25 @@ HEX_PATCH "$WORK_DIR/vendor/lib/libshotsuggestion_engines.so" "0ddb" "0de0"
 # Before: [b.lt 0x40dedc]
 # After: [b 0x40dedc]
 HEX_PATCH "$WORK_DIR/vendor/lib64/libshotsuggestion_engines.so" "eb010054" "0f000014"
+
+# One UI 9.0 (90000): mass-flavor SamsungCamera (v16.0.00.74 from r9qxxx) OneUiVersion enum only goes up to V8_0 (80000).
+# Fall back to V8_0 instead of throwing IllegalArgumentException("get : argument is invalid - 90000").
+if [ -f "$WORK_DIR/system/system/priv-app/SamsungCamera/SamsungCamera.apk" ]; then
+    LOG "- Patching SamsungCamera OneUiVersion fallback for One UI 9.0 (90000)"
+    DECODE_APK "system" "system/priv-app/SamsungCamera/SamsungCamera.apk"
+    SMALI_FILE="$(grep -rl 'get : argument is invalid - ' "$APKTOOL_DIR/system/priv-app/SamsungCamera/SamsungCamera.apk" 2>/dev/null | head -n 1)"
+    if [ -n "$SMALI_FILE" ]; then
+        ENUM_CLASS="$(head -n 1 "$SMALI_FILE" | awk '{print $NF}')"
+        EVAL "python3 -c '
+import pathlib, re
+p = pathlib.Path(\"$SMALI_FILE\")
+s = p.read_text()
+cls = \"$ENUM_CLASS\"
+pat = r\"new-instance v0, Ljava/lang/IllegalArgumentException;.*?throw v0\"
+rep = f\"sget-object v0, {cls}->V8_0:{cls}\\n    return-object v0\"
+ns, n = re.subn(pat, rep, s, count=1, flags=re.S)
+assert n == 1, f\"OneUiVersion throw pattern not found in {p}\"
+p.write_text(ns)
+'"
+    fi
+fi
