@@ -1,0 +1,4 @@
+id=knoxguard
+name=Disable KnoxGuard (One UI 9)
+author=sonpt98
+description=Removes Samsung KnoxGuard client and disables KnoxGuardSeService to prevent Error 3010 on unlocked bootloader builds.

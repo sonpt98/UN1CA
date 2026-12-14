@@ -30,6 +30,10 @@ EVAL "cat \"$MODPATH/ueventd.rc.diff\" >> \"$WORK_DIR/vendor/ueventd.rc\""
 # Android 17 (One UI 9.0) ueventd only imports /vendor/etc/ueventd.rc (legacy /vendor/ueventd.rc is ignored)
 EVAL "cp -f \"$WORK_DIR/vendor/ueventd.rc\" \"$WORK_DIR/vendor/etc/ueventd.rc\""
 SET_METADATA "vendor" "etc/ueventd.rc" 0 0 644 "u:object_r:vendor_configs_file:s0"
+# Android 17 removed /dev/ion from plat_file_contexts; restore ion_device label for SELinux Enforcing
+if ! grep -q '^/dev/ion[[:space:]]' "$WORK_DIR/vendor/etc/selinux/vendor_file_contexts"; then
+    EVAL "printf '\n/dev/ion\t\tu:object_r:ion_device:s0\n' >> \"$WORK_DIR/vendor/etc/selinux/vendor_file_contexts\""
+fi
 
 # Force disable ScenarioManager::IsSupported3rdPartyYuvCapture()
 # Before: [bne #0xdabb8]
